@@ -1,11 +1,19 @@
 name: Terraform security and validation
+
 on:
+  push:
+    branches: [main]
   pull_request:
     branches: [main]
   workflow_dispatch:
+
+permissions:
+  contents: read
+
 jobs:
   validate:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4.2.2
       - uses: hashicorp/setup-terraform@v3.1.2

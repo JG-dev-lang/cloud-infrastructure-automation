@@ -1,17 +1,99 @@
 # Cloud Infrastructure Automation
 
-Projeto acadêmico baseado na arquitetura de rede ensinada por Vinicius Cavalcanti, com referência principal em https://github.com/uid1root/clc16-network-iac e complementar em https://github.com/uid1root/cloud-automation-network-iac-template.
+Projeto da disciplina Cloud Infrastructure Automation da Pos-Graduacao Impacta, ministrada pelo professor Vinicius Cavalcanti.
+
+A infraestrutura segue a metodologia apresentada nos repositorios oficiais:
+
+- Referencia principal: https://github.com/uid1root/clc16-network-iac
+- Template complementar: https://github.com/uid1root/cloud-automation-network-iac-template
 
 ## Arquitetura
 
-VPC `joao-gabriel-tf_prd` em `us-east-1` (172.16.0.0/16), subnets públicas 1a/1c (172.16.1.0/24 e 172.16.2.0/24) e privadas 1a/1c (172.16.10.0/24 e 172.16.20.0/24). Um IGW, dois NAT Gateways com EIPs, uma rota pública compartilhada e duas rotas privadas. Default Security Group sem regras; VPC Flow Logs para S3. Nenhuma EC2.
+Ambiente PRD na regiao `us-east-1`, sem instancias EC2:
 
-## Bootstrap futuro do S3 (não executar nesta fase)
+- VPC `joao-gabriel-tf_prd` - `172.16.0.0/16`.
+- Subnet publica 1A - `172.16.1.0/24`.
+- Subnet privada 1A - `172.16.10.0/24`.
+- Subnet publica 1C - `172.16.2.0/24`.
+- Subnet privada 1C - `172.16.20.0/24`.
+- 1 Internet Gateway, 2 Elastic IPs e 2 NAT Gateways.
+- 1 tabela de rotas publica, 2 privadas e 4 associacoes.
+- Default Security Group restritivo.
+- VPC Flow Log com destino a um bucket S3 privado.
 
-Após autorização e identificação da conta AWS Academy, criar um bucket privado em us-east-1, com Public Access Block completo, versionamento e criptografia padrão SSE-S3 ou SSE-KMS. Conceder ao serviço de VPC Flow Logs somente `s3:PutObject` no prefixo `AWSLogs/<ACCOUNT_ID>/*`, condicionado a `bucket-owner-full-control` e ao ARN de origem apropriado, e `s3:GetBucketAcl` no bucket, conforme a política AWS vigente. Usar `terraform/state/terraform.tfstate` como key do backend; os logs ficarão em `AWSLogs/`. Validar política, conta, região e custos antes de qualquer provisionamento.
+Total Terraform: 19 recursos gerenciados.
 
-O backend é parcial. Fornecer o bucket somente por `-backend-config=bucket=<BUCKET_REAL>` e a variável `flow_logs_bucket_arn` por variável de ambiente ou arquivo local ignorado pelo Git. Não copiar ARNs nem contas das referências. `terraform init -backend=false` permite validação sem bucket e sem credenciais.
+## Estrutura
 
-## Segurança e deploy
+- `backend.tf`: backend S3 parcial, sem identificadores de conta.
+- `providers.tf`: Terraform e AWS provider `6.72.0`.
+- `variables.tf`: entradas da rede e ARN do bucket de Flow Logs.
+- `main.tf`: recursos de rede, seguranca e Flow Logs.
+- `outputs.tf`: identificadores relevantes da infraestrutura.
+- `.github/workflows/checkov.yaml`: CI sem credenciais AWS para fmt, validate e Checkov.
+- `.github/workflows/apply.yaml`: plan/apply exclusivamente manual.
 
-O workflow de PR executa fmt, init sem backend, validate e Checkov. O workflow de deploy somente aceita execução manual e contém plan, sem apply. Secrets aparecem apenas como referências e não foram configurados. Não executar o plan até a configuração AWS ser autorizada. O state, tfvars, planos, credenciais e ambiente virtual são ignorados; o lock file de providers deve ser versionado.
+## Bootstrap do bucket S3
+
+O bucket do backend e dos Flow Logs deve ser criado antes do Terraform. Use um nome globalmente unico e configure, via AWS CLI:
+
+1. bloqueio total de acesso publico;
+2. versionamento;
+3. criptografia SSE-S3 (AES256);
+4. politica que negue transporte sem TLS;
+5. permissoes minimas para `delivery.logs.amazonaws.com` gravar em `AWSLogs/<account-id>/` e consultar o ACL do bucket.
+
+O state fica logicamente separado em `terraform/state/terraform.tfstate`. Os Flow Logs sao entregues sob `AWSLogs/`.
+
+Crie localmente `backend.hcl` (arquivo ignorado pelo Git):
+
+```hcl
+bucket = "<bucket-name>"
+key    = "terraform/state/terraform.tfstate"
+region = "us-east-1"
+```
+
+Crie tambem `terraform.auto.tfvars` (ignorado pelo Git):
+
+```hcl
+flow_logs_bucket_arn = "arn:aws:s3:::<bucket-name>"
+```
+
+Nunca versione credenciais, arquivos `.tfstate`, planos ou valores especificos da conta.
+
+## Validacao e implantacao local
+
+Pre-requisitos: Git, Terraform, AWS CLI, Python e Checkov. As credenciais temporarias do AWS Academy devem existir apenas no ambiente do Codespace.
+
+```bash
+terraform fmt -check -recursive
+terraform init -reconfigure -backend-config=backend.hcl
+terraform validate
+checkov -d . --framework terraform
+terraform plan -out=tfplan
+```
+
+A aplicacao deve ocorrer somente depois da revisao e aprovacao do plano:
+
+```bash
+terraform apply tfplan
+```
+
+O arquivo `tfplan` e ignorado e deve ser removido apos o uso. `terraform destroy` nao faz parte do fluxo automatico.
+
+## CI/CD
+
+O workflow `Terraform security and validation` roda em push para `main`, pull requests e acionamento manual. Ele nao recebe credenciais AWS e executa apenas formatacao, inicializacao sem backend, validacao e Checkov.
+
+O workflow `Terraform plan/apply (manual approval)` aceita somente `workflow_dispatch`. A operacao padrao e `plan`. Para executar `apply`, o operador deve selecionar `apply`, informar exatamente `APPLY` e obter a aprovacao configurada no ambiente GitHub `production`. O controle de concorrencia impede execucoes simultaneas.
+
+Antes de qualquer uso futuro desse workflow, um administrador deve configurar required reviewers no ambiente `production` e os secrets temporarios necessarios. Nenhum secret esta definido por este repositorio.
+
+Nenhum push ou pull request executa `terraform plan` com AWS, `terraform apply` ou `terraform destroy`.
+
+## Seguranca e evidencias
+
+- `.terraform.lock.hcl` permanece versionado.
+- `backend.hcl`, `*.tfvars`, states, planos, credenciais, chaves e ambientes virtuais permanecem ignorados.
+- As capturas oficiais da AWS nao sao armazenadas neste repositorio.
+- Antes da publicacao, o conteudo versionado e o historico Git devem passar por auditoria de segredos.
