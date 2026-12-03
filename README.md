@@ -83,13 +83,13 @@ O arquivo `tfplan` e ignorado e deve ser removido apos o uso. `terraform destroy
 
 ## CI/CD
 
-O workflow `Terraform security and validation` roda em push para `main`, pull requests e acionamento manual. Ele nao recebe credenciais AWS e executa apenas formatacao, inicializacao sem backend, validacao e Checkov.
+O workflow `Terraform security and validation` valida pull requests para `main` com `terraform fmt -check`, inicializacao sem backend, `terraform validate` e Checkov. Ele nao recebe credenciais AWS.
 
-O workflow `Terraform plan/apply (manual approval)` aceita somente `workflow_dispatch`. A operacao padrao e `plan`. Para executar `apply`, o operador deve selecionar `apply`, informar exatamente `APPLY` e obter a aprovacao configurada no ambiente GitHub `production`. O controle de concorrencia impede execucoes simultaneas.
+O workflow `Terraform plan/apply (gated)` inicia em push para `main` e por `workflow_dispatch`. Em push, somente o job Checkov e executado; o job `deploy` possui `needs: checkov` e permanece exclusivamente manual. Assim, nenhum push ou pull request executa `terraform plan`, `terraform apply` ou `terraform destroy` com credenciais AWS.
 
-Antes de qualquer uso futuro desse workflow, um administrador deve configurar required reviewers no ambiente `production` e os secrets temporarios necessarios. Nenhum secret esta definido por este repositorio.
+No acionamento manual, o operador informa a operacao e as quantidades esperadas de recursos a criar, alterar e destruir. O workflow interrompe se o plano real divergir dessas quantidades. Para executar `apply`, tambem e necessario selecionar `apply`, informar exatamente `APPLY` e obter a aprovacao configurada no ambiente GitHub `production`. O controle de concorrencia impede execucoes simultaneas.
 
-Nenhum push ou pull request executa `terraform plan` com AWS, `terraform apply` ou `terraform destroy`.
+Antes do primeiro uso manual, um administrador deve configurar required reviewers e limitar o ambiente `production` a branch `main`. Tambem deve cadastrar os secrets `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `TF_STATE_BUCKET` e `FLOW_LOGS_BUCKET_ARN`. As credenciais temporarias do AWS Academy devem ser atualizadas a cada nova sessao. Nenhum valor de secret e definido por este repositorio.
 
 ## Seguranca e evidencias
 
