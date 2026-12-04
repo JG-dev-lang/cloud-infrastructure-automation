@@ -1,6 +1,8 @@
-name: Terraform plan/apply (manual approval)
+name: Terraform plan/apply (gated)
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       operation:
@@ -16,6 +18,21 @@ on:
         required: true
         default: PLAN
         type: string
+      expected_add:
+        description: "Expected resources to add"
+        required: true
+        default: "0"
+        type: string
+      expected_change:
+        description: "Expected resources to change"
+        required: true
+        default: "0"
+        type: string
+      expected_destroy:
+        description: "Expected resources to destroy"
+        required: true
+        default: "0"
+        type: string
 
 permissions:
   contents: read
@@ -25,8 +42,26 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  terraform:
-    if: ${{ inputs.operation == 'plan' || (inputs.operation == 'apply' && inputs.confirmation == 'APPLY') }}
+  checkov:
+    name: Terraform security gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4.2.2
+      - uses: hashicorp/setup-terraform@v3.1.2
+      - uses: actions/setup-python@v5.6.0
+        with:
+          python-version: "3.12"
+      - run: terraform fmt -check -recursive
+      - run: terraform init -backend=false
+      - run: terraform validate
+      - run: python -m pip install checkov==3.4.14
+      - run: checkov -d . --framework terraform
+
+  deploy:
+    name: Terraform plan and optional apply
+    needs: checkov
+    if: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: production
@@ -40,10 +75,34 @@ jobs:
       - uses: hashicorp/setup-terraform@v3.1.2
       - run: terraform fmt -check -recursive
       - name: Initialize remote backend
-        run: terraform init -backend-config="bucket=${{ secrets.TF_STATE_BUCKET }}" -backend-config="key=terraform/state/terraform.tfstate"
+        run: >-
+          terraform init
+          -backend-config="bucket=${{ secrets.TF_STATE_BUCKET }}"
+          -backend-config="key=terraform/state/terraform.tfstate"
+          -backend-config="region=us-east-1"
       - run: terraform validate
       - name: Terraform plan
         run: terraform plan -input=false -no-color -out=tfplan
+      - name: Verify planned change counts
+        env:
+          EXPECTED_ADD: ${{ inputs.expected_add }}
+          EXPECTED_CHANGE: ${{ inputs.expected_change }}
+          EXPECTED_DESTROY: ${{ inputs.expected_destroy }}
+        run: |
+          for value in "$EXPECTED_ADD" "$EXPECTED_CHANGE" "$EXPECTED_DESTROY"; do
+            [[ "$value" =~ ^[0-9]+$ ]] || { echo "Expected counts must be non-negative integers."; exit 1; }
+          done
+
+          terraform show -json tfplan > tfplan.json
+          ADD_COUNT=$(jq '[.resource_changes[]? | select(.change.actions | index("create"))] | length' tfplan.json)
+          CHANGE_COUNT=$(jq '[.resource_changes[]? | select(.change.actions | index("update"))] | length' tfplan.json)
+          DESTROY_COUNT=$(jq '[.resource_changes[]? | select(.change.actions | index("delete"))] | length' tfplan.json)
+
+          echo "Plan: $ADD_COUNT to add, $CHANGE_COUNT to change, $DESTROY_COUNT to destroy."
+          if [[ "$ADD_COUNT" != "$EXPECTED_ADD" || "$CHANGE_COUNT" != "$EXPECTED_CHANGE" || "$DESTROY_COUNT" != "$EXPECTED_DESTROY" ]]; then
+            echo "Unexpected Terraform plan; deployment interrupted."
+            exit 1
+          fi
       - name: Terraform apply
         if: ${{ inputs.operation == 'apply' && inputs.confirmation == 'APPLY' }}
         run: terraform apply -input=false -auto-approve tfplan
